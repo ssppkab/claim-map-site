@@ -78,6 +78,7 @@ const LAND = {
   bia: { n: 'Tribal', c: '#b45309' }, fed: { n: 'Other federal', c: '#64748b' }, gap: { n: 'Open ground', c: '#4ade80' },
 };
 const G = {}; // layer groups by key
+let GEM = null;
 const grp = k => G[k] || (G[k] = L.layerGroup());
 const ON = JSON.parse(localStorage.getItem('cmOn') || 'null') || {};
 const isOn = (k, def = true) => ON[k] ?? def;
@@ -138,7 +139,11 @@ async function loadDistrict(i) {
       const k = row[0], st = KIND[k] || KIND.b, fee = !!row[5];
       const lay = L.polygon(ringsToLL(row[8]), { renderer: R, color: fee ? '#ef4444' : st.c, weight: fee ? 2.6 : 1.6, dashArray: fee ? null : st.dash, fillColor: st.c, fillOpacity: k === 'b' || k === 'c' ? 0.04 : 0.16 })
         .bindPopup(() => popupFor(row), { maxWidth: 300 });
-      lay.addTo(grp(fee ? 'fee' : 'k_' + k)); ALL.push([row, i, lay]);
+      // Turquoise and variscite claims (data/gem.json) keep their usual layers; every other claim goes on "Other claims"
+      // watched and fee-unpaid claims always stay visible
+      const other = GEM && k !== 'l' && row[2] && !GEM.has(row[2]) && !fee && !(typeof isWatched === 'function' && isWatched(row[2]));
+      if (other) row.other = 1;
+      lay.addTo(grp(other ? 'other' : fee ? 'fee' : 'k_' + k)); ALL.push([row, i, lay]);
     }
     for (const s of x.s) L.circleMarker([s[1], s[2]], { renderer: R, radius: 6, color: '#000', weight: 1, fillColor: '#facc15', fillOpacity: 1 })
       .bindPopup(() => pointPopup(s[0], s[1], s[2], 'Turquoise site')).addTo(grp('sites'));
@@ -159,7 +164,8 @@ map.on('moveend', loadVisible);
 
 // ---------- layers panel ----------
 function buildLayers() {
-  const rows = [['Claims', [['k_e', KIND.e.n, KIND.e.c], ['k_p', KIND.p.n, KIND.p.c], ['k_b', KIND.b.n, KIND.b.c], ['fee', 'Fee not paid', '#ef4444'], ['k_c', KIND.c.n, KIND.c.c, false]]],
+  const claimRows = [['k_e', KIND.e.n, KIND.e.c], ['k_p', KIND.p.n, KIND.p.c], ['k_b', KIND.b.n, KIND.b.c], ['fee', 'Fee not paid', '#ef4444'], ['k_c', KIND.c.n, KIND.c.c, false]];
+  const rows = [...(GEM ? [['Turquoise & variscite claims', claimRows], ['Other claims', [['other', 'All other claims (hidden at first)', '#94a3b8', false]]]] : [['Claims', claimRows]]),
   ['Leads', [['k_l', 'Lost mines', KIND.l.c], ['digs', 'LiDAR diggings', '#2dd4bf'], ['sites', 'Turquoise sites', '#facc15'], ['land_Open ground', 'Open ground', '#4ade80']]],
   ['Land', ['Private', 'Patented surveys', 'County parcels', 'BLM', 'State', 'Forest Service', 'Tribal', 'Other federal'].map(n => ['land_' + n, n, Object.values(LAND).find(v => v.n === n).c, n !== 'County parcels' && n !== 'BLM'])],
   ['Map', [['b_esri', 'Satellite (sharp)', null], ['b_usgs', 'Satellite (USGS)', null], ['b_topo', 'Topo map', null], ['roads', 'Roads and towns', null], ['plss', 'Section lines', null, false]]]];
@@ -186,7 +192,22 @@ function applyLayer(k, on, save) {
   if (save) { ON[k] = on; localStorage.setItem('cmOn', JSON.stringify(ON)); }
 }
 $('#layb').onclick = () => { const l = $('#lay'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; $('#res').style.display = 'none'; };
-map.on('click', () => { $('#lay').style.display = 'none'; $('#res').style.display = 'none'; });
+map.on('click', e => {
+  $('#lay').style.display = 'none'; $('#res').style.display = 'none';
+  // a hidden "other" claim still means the ground is taken: say so when the spot is tapped
+  if (!GEM || map.hasLayer(grp('other'))) return;
+  const x = e.latlng.lng, y = e.latlng.lat, hit = [];
+  for (const [row] of ALL) {
+    if (!row.other || row[0] === 'c' || /clos|void/i.test(row[3])) continue;
+    let ins = false;
+    for (const ring of row[8]) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) ins = !ins;
+    }
+    if (ins) { hit.push(row[1] + (row[2] ? ' (' + row[2] + ')' : '')); if (hit.length > 2) break; }
+  }
+  if (hit.length) msg('Hidden claim here (ground is taken): ' + hit.join(', ') + '. Turn on "All other claims" in Layers to see it.', 7000);
+});
 
 // ---------- search ----------
 let allLoaded = false;
@@ -269,7 +290,7 @@ $('#save').onclick = async () => {
 
 // ---------- start ----------
 async function start() {
-  try { META = await getBin('meta.bin'); } catch (e) { localStorage.removeItem('cmKey'); location.reload(); return; }
+  try { META = await getBin('meta.bin'); GEM = META.gem ? new Set(META.gem) : null; } catch (e) { localStorage.removeItem('cmKey'); location.reload(); return; }
   $('#lock').style.display = 'none';
   buildDist(); addDigs(); buildLayers();
   const h = location.hash.match(/^#(-?[\d.]+),(-?[\d.]+)(?:,(\d+))?/);
